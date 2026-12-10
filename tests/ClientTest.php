@@ -1,6 +1,10 @@
 <?php
 
 use GuzzleHttp\Client as HttpClient;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Request;
 use IpWho\SDK\Client;
 use IpWho\SDK\Exception\APIResponseException;
 use IpWho\SDK\Exception\InvalidIPException;
@@ -94,7 +98,7 @@ final class ClientTest extends TestCase
         $this->assertCount(3, $requests);
         foreach ($requests as $request) {
             $this->assertSame('Bearer ' . self::KEY, $request['authorization']);
-            $this->assertSame('ipwho-php-sdk/1.0.0', $request['userAgent']);
+            $this->assertSame('ipwho-php-sdk/3.0.0', $request['userAgent']);
             $this->assertStringNotContainsString(self::KEY, $request['uri']);
             $this->assertStringNotContainsStringIgnoringCase('apikey', $request['uri']);
         }
@@ -105,6 +109,15 @@ final class ClientTest extends TestCase
         $http = new HttpClient(['base_uri' => self::$url]);
         (new Client(self::KEY, [], $http))->lookup('8.8.8.8');
         $this->assertSame('Bearer ' . self::KEY, $this->requests()[0]['authorization']);
+    }
+
+    public function testBaseUrlKeepsItsPathPrefix(): void
+    {
+        (new Client(self::KEY, ['baseUrl' => self::$url . '/gateway/']))->me();
+        $http = new HttpClient(['base_uri' => self::$url . '/other/']);
+        (new Client(self::KEY, ['baseUrl' => self::$url . '/gateway'], $http))->me();
+
+        $this->assertSame(['/gateway/me', '/gateway/me'], array_column($this->requests(), 'uri'));
     }
 
     public function testKeyWithSurroundingWhitespaceIsTrimmed(): void
@@ -171,9 +184,41 @@ final class ClientTest extends TestCase
         $this->assertFalse($rows[3]->success);
         $this->assertSame('9.9.9.9', $rows[3]->data->ip);
         $this->assertStringContainsString('quota', $rows[3]->message);
+        $this->assertSame('rate_limit_exceeded', $rows[3]->error);
 
         $array = $response->toArray();
         $this->assertSame('8.8.8.8', $array['data']['responseArray'][0]['data']['ip']);
+        $this->assertSame('rate_limit_exceeded', $array['data']['responseArray'][3]['error']);
+    }
+
+    public function testBulkPreservesMixedRowShapesAndOrder(): void
+    {
+        $this->reply(200, json_encode([
+            'success' => true,
+            'data' => ['responseArray' => [
+                ['success' => true, 'data' => ['ip' => '8.8.8.8', 'geoLocation' => ['country' => 'US']]],
+                ['success' => false, 'ip' => '1.1.1.1', 'geoLocation' => 'ignored', 'message' => self::KEY],
+                ['success' => true, 'ip' => '8.8.8.8', 'currency' => null],
+                ['success' => false, 'data' => null, 'message' => 'No data'],
+            ]],
+        ]));
+        $rows = $this->client()->bulk(['8.8.8.8', '1.1.1.1', '8.8.8.8', '9.9.9.9'])->data->responseArray;
+        $this->assertSame('US', $rows[0]->data->geoLocation->country);
+        $this->assertSame('8.8.8.8', $rows[0]->data->ip);
+        $this->assertSame('1.1.1.1', $rows[1]->data->ip);
+        $this->assertNull($rows[1]->data->geoLocation);
+        $this->assertSame('[redacted]', $rows[1]->message);
+        $this->assertSame('8.8.8.8', $rows[2]->data->ip);
+        $this->assertNull($rows[2]->data->currency);
+        $this->assertNull($rows[3]->data);
+    }
+
+    public function testBulkRejectsInvalidRows(): void
+    {
+        $this->reply(200, '{"success":true,"data":{"responseArray":[null]}}');
+        $this->expectException(APIResponseException::class);
+        $this->expectExceptionMessage('Invalid bulk response row');
+        $this->client()->bulk(['8.8.8.8']);
     }
 
     public function testFieldsAndFormatAreTheOnlyQueryParameters(): void
@@ -186,17 +231,40 @@ final class ClientTest extends TestCase
         $this->assertSame('/ip/8.8.8.8?format=csv', $this->requests()[1]['uri']);
     }
 
+    public function testSelfLookupMapsJsonWhenCsvWasRequested(): void
+    {
+        $response = $this->client()->me(['format' => 'csv']);
+        $this->assertSame('8.8.8.8', $response->data->ip);
+        $this->assertSame('United States', $response->data->geoLocation->country);
+    }
+
+    public function testLogicalErrorRetainsCodeAndRedactsMessageInOtherFormats(): void
+    {
+        $this->reply(200, json_encode([
+            'success' => false,
+            'error' => 'invalid_api_key',
+            'message' => 'Key ' . self::KEY,
+        ]));
+        $this->expectException(APIResponseException::class);
+        $this->expectExceptionCode(200);
+        $this->expectExceptionMessage('invalid_api_key: Key [redacted]');
+        $this->client()->lookup('8.8.8.8', ['format' => 'csv']);
+    }
+
     public function httpErrors(): array
     {
         return [
-            [404, '{"success":false,"message":"Reserved range/Invalid IP address"}', InvalidIPException::class],
-            [429, '{"error":"rate_limit_exceeded"}', RateLimitException::class],
-            [401, '{"error":"invalid_api_key"}', APIResponseException::class],
+            [404, '{"success":false,"message":"Reserved range/Invalid IP address"}',
+                InvalidIPException::class, 'Reserved range/Invalid IP address'],
+            [429, '{"error":"rate_limit_exceeded","message":"Quota spent"}',
+                RateLimitException::class, 'rate_limit_exceeded: Quota spent'],
+            [401, '{"error":"invalid_api_key","message":"Key ' . self::KEY . '"}',
+                APIResponseException::class, 'HTTP 401: invalid_api_key: Key [redacted]'],
         ];
     }
 
     /** @dataProvider httpErrors */
-    public function testHttpErrors(int $status, string $body, string $expected): void
+    public function testHttpErrors(int $status, string $body, string $expected, string $message): void
     {
         $this->reply($status, $body);
         try {
@@ -204,7 +272,9 @@ final class ClientTest extends TestCase
             $this->fail('Expected an exception.');
         } catch (\Exception $e) {
             $this->assertInstanceOf($expected, $e);
-            $this->assertStringNotContainsString(self::KEY, $e->getMessage());
+            $this->assertSame($status, $e->getCode());
+            $this->assertSame($message, $e->getMessage());
+            $this->assertNull($e->getPrevious());
         }
     }
 
@@ -217,6 +287,24 @@ final class ClientTest extends TestCase
         } catch (APIResponseException $e) {
             $this->assertStringStartsWith('Request failed:', $e->getMessage());
             $this->assertStringNotContainsString(self::KEY, $e->getMessage());
+        }
+    }
+
+    public function testTransportErrorRedactsEncodedKeyAndDoesNotExposeOriginalRequest(): void
+    {
+        $key = 'mock key+value';
+        $request = new Request('GET', self::$url, ['Authorization' => 'Bearer ' . $key]);
+        $handler = new MockHandler([new ConnectException('Could not send ' . rawurlencode($key), $request)]);
+        $client = new Client($key, ['baseUrl' => self::$url], new HttpClient([
+            'handler' => HandlerStack::create($handler),
+        ]));
+        try {
+            $client->me();
+            $this->fail('Expected an exception.');
+        } catch (APIResponseException $e) {
+            $this->assertSame(0, $e->getCode());
+            $this->assertSame('Request failed: Could not send [redacted]', $e->getMessage());
+            $this->assertNull($e->getPrevious());
         }
     }
 }

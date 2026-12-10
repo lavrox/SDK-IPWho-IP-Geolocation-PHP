@@ -42,6 +42,7 @@ Every successful JSON call returns `IpWho\SDK\Models\IpGeoResponse`:
 IpGeoResponse
 ├── success
 ├── message
+├── error   // API error code when present
 └── data  (GeoData)
     ├── ip
     ├── geoLocation
@@ -67,36 +68,39 @@ $data = $res->data;
 echo $data->ip; // 8.8.8.8
 
 $geo = $data->geoLocation;
-echo $geo->continent, $geo->continentCode; // North America, NA
-echo $geo->country, $geo->countryCode;     // United States, US
-echo $geo->capital, $geo->region, $geo->regionCode, $geo->city;
-echo $geo->postalCode, $geo->dialCode;     // +1
-echo $geo->isInEu ? 'eu' : 'not-eu';
-echo $geo->latitude, $geo->longitude, $geo->accuracyRadius;
+if ($geo) {
+    echo $geo->continent, $geo->continentCode; // North America, NA
+    echo $geo->country, $geo->countryCode;     // United States, US
+    echo $geo->capital, $geo->region, $geo->regionCode, $geo->city;
+    echo $geo->postalCode, $geo->dialCode;     // +1
+    echo $geo->isInEu === null ? '' : ($geo->isInEu ? 'eu' : 'not-eu');
+    echo $geo->latitude, $geo->longitude, $geo->accuracyRadius;
+}
 
 $tz = $data->timezone;
-echo $tz->timeZone; // America/Chicago
-echo $tz->abbr, $tz->offset, $tz->isDst, $tz->utc, $tz->currentTime;
+if ($tz) {
+    echo $tz->timeZone; // America/Chicago
+    echo $tz->abbr, $tz->offset, $tz->isDst, $tz->utc, $tz->currentTime;
+}
 
-echo $data->flag->flagIcon;    // 🇺🇸
-echo $data->flag->flagUnicode; // U+1F1FA U+1F1F8
+echo $data->flag->flagIcon ?? '';    // 🇺🇸
+echo $data->flag->flagUnicode ?? ''; // U+1F1FA U+1F1F8
 
-if ($data->currency) {                 // null for some addresses, such as 1.1.1.1
+if ($data->currency) {
     echo $data->currency->code, $data->currency->symbol, $data->currency->name;
-    echo $data->currency->namePlural;  // US dollars
+    echo $data->currency->namePlural; // US dollars
 }
 
 $conn = $data->connection;
-echo $conn->asnNumber;      // 15169
-echo $conn->asnOrg;         // Google LLC
-echo $conn->isp, $conn->org, $conn->domain;
-echo $conn->connectionType; // Corporate
-
-echo $data->security->isVpn, $data->security->isTor, $data->security->isThreat;
-
-if ($data->userAgent) {
-    echo $data->userAgent->browser->name, $data->userAgent->os->name;
+if ($conn) {
+    echo $conn->asnNumber;      // 15169
+    echo $conn->asnOrg;         // Google LLC
+    echo $conn->isp, $conn->org, $conn->domain;
+    echo $conn->connectionType; // Corporate
 }
+
+echo $data->security->isVpn ?? '', $data->security->isTor ?? '', $data->security->isThreat ?? '';
+echo $data->userAgent->browser->name ?? '', $data->userAgent->os->name ?? '';
 
 $me = $client->me();
 echo $me->data->ip;
@@ -104,9 +108,9 @@ echo $me->data->ip;
 $bulk = $client->bulk(['8.8.8.8', '1.1.1.1']);
 foreach ($bulk->data->responseArray as $row) {
     if ($row->success) {
-        echo $row->data->ip, ' ', $row->data->geoLocation->country, PHP_EOL;
+        echo $row->data->ip ?? '', ' ', $row->data->geoLocation->country ?? '', PHP_EOL;
     } else {
-        echo $row->data->ip, ' ', $row->message, PHP_EOL;
+        echo $row->data->ip ?? '', ' ', $row->error ?? $row->message ?? '', PHP_EOL;
     }
 }
 ```
@@ -150,25 +154,32 @@ foreach ($bulk->data->responseArray as $row) {
 
 Client is `IpWho\SDK\Client` (was `SDKIpWho\Client`).
 
+## Upgrading from v2
+
+Version 3 sends `Authorization: Bearer <key>` on every request. Configure any custom gateway or proxy to accept and forward this header before upgrading from v2, which sent the key in the `apiKey` query parameter.
+
 ## API Reference
 
 ### `new Client(string $apiKey, array $options = [], ?HttpClient $httpClient = null)`
 
-Key is required. It is sent as `Authorization: Bearer`. `$options['baseUrl']` default `https://api.ipwho.org`. `$options['timeout']` default `30`.
+The API key is required. Set `$options['baseUrl']` to override the default of `https://api.ipwho.org` or to include a gateway path prefix. Set `$options['timeout']` in seconds. The SDK's default client uses 30 seconds. If you inject a Guzzle client, its base URI and timeout apply when you omit the corresponding SDK options.
 
 ### `lookup(string $ip, array $options = []): IpGeoResponse`
 
 `$options['format']`: json|xml|csv. `$options['get']`: field filter.
+CSV and XML responses are available as raw text in `$res->data->ip`. If the endpoint returns a JSON object, the SDK parses it as JSON.
 
 ### `me(array $options = []): IpGeoResponse`
 
+Uses the caller's IP. The SDK forwards the same options as `lookup()`, and the endpoint can return its default JSON response.
+
 ### `bulk(array $ips): IpGeoResponse`
 
-Results on `$res->data->responseArray`, one `IpGeoResponse` per address. Check each row's `success`. A failed row has a `message`, and its `data` holds only the `ip`.
+Results appear in `$res->data->responseArray` in service response order. The SDK accepts flat and legacy nested rows. Check each row's `success`, `message`, and optional `error` code. A failed flat row's data holds only its IP. A legacy row may have `null` data.
 
 ### Errors
 
-`InvalidIPException` (404), `RateLimitException` (429), `APIResponseException`.
+`InvalidIPException` (404), `RateLimitException` (429), and `APIResponseException` (other failures). HTTP exceptions carry the response status. Transport failures and timeouts throw `APIResponseException` with code 0.
 
 ## Type Definitions
 
@@ -182,14 +193,14 @@ Public properties:
 - **Security**: `isVpn`, `isTor`, `isThreat` (`low`|`medium`|`high`)
 - **UserAgent**: `browser`, `engine`, `os`, `device`, `cpu` (each has `name`/`version` or `type`/`vendor`/`model` / `architecture`)
 - **GeoData**: `ip` plus all of the above plus `responseArray`
-- **IpGeoResponse**: `success`, `data`, `message`
+- **IpGeoResponse**: `success`, `data`, `message`, `error` (optional API error code)
 
 Wire JSON mixes casings (`postal_Code`, `flag_Icon`, `isVpn`); the SDK maps them onto these properties.
 
 ## Troubleshooting
 
 - Empty key → `APIResponseException`. Get a key at [ipwho.org](https://www.ipwho.org).
-- HTTP 403: SDK sends `ipwho-php-sdk/1.0.0`.
+- HTTP 403: Check your key and plan. The default client sends `ipwho-php-sdk/3.0.0`.
 - HTTP 429 / 404: `RateLimitException` / `InvalidIPException`.
 - Null nested objects on some IPs (city, user-agent).
 
@@ -207,6 +218,13 @@ IPWHO_API_KEY=your_key php test_ipwho.php
 ```
 
 ## Changelog
+
+### v3.0.0
+
+- Send the API key in the Bearer header and redact key echoes from SDK diagnostics.
+- Map flat and legacy nested bulk rows, retain partial-failure codes, and include rows in `toArray()`.
+- Wrap transport failures in SDK exceptions and preserve error details from JSON responses.
+- Support custom base URLs with a path prefix.
 
 ### v2.0.0
 

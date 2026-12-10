@@ -22,7 +22,7 @@ ok($gl->isInEu !== null, "is_in_eu captured");
 ok($tz->timeZone !== null, "time_zone captured ({$tz->timeZone})");
 ok($fl->flagIcon !== null, "flag_Icon captured ({$fl->flagIcon})");
 ok($fl->flagUnicode !== null, "flag_unicode captured ({$fl->flagUnicode})");
-ok($cu->namePlural !== '', "name_plural captured ({$cu->namePlural})");
+ok(($cu->namePlural ?? '') !== '', 'name_plural captured');
 ok($cn->asnOrg !== null, "asn_org captured ({$cn->asnOrg})");
 ok($cn->connectionType !== null, "connection_type captured ({$cn->connectionType})");
 
@@ -34,15 +34,14 @@ ok($me->data->ip !== '', "me ip captured ({$me->data->ip})");
 $b = $c->bulk(['8.8.8.8', '1.1.1.1']);
 $ra = $b->data->responseArray ?? null;
 ok(is_array($ra) && count($ra) === 2, "bulk returns 2 (got " . (is_array($ra) ? count($ra) : 'N/A') . ")");
+ok(($ra[0]->data->geoLocation->country ?? null) === 'United States', 'bulk returns the first location');
 
 // 4. bad key
 try {
     (new Client('sk.invalid_test_key'))->lookup('8.8.8.8');
     ok(false, "bad key should raise");
 } catch (IpWhoException $e) {
-    ok(true, "bad key raised " . get_class($e));
-} catch (\Throwable $e) {
-    ok(true, "bad key raised " . get_class($e));
+    ok($e->getCode() === 401, 'bad key returns HTTP 401 (got ' . $e->getCode() . ')');
 }
 
 echo "\nPHP RESULT: $pass passed, $fail failed\n";

@@ -386,21 +386,28 @@ class IpGeoResponse
     public $data;
     /** @var string|null */
     public $message;
+    /** @var string|null */
+    public $error;
 
     public function __construct(array $data = [])
     {
         $this->success = (bool) ($data['success'] ?? false);
         $this->data    = isset($data['data']) && is_array($data['data']) ? new GeoData($data['data']) : null;
         $this->message = $data['message'] ?? null;
+        $this->error   = $data['error'] ?? null;
     }
 
     public function toArray(): array
     {
-        return [
+        $array = [
             'success' => $this->success,
             'data'    => $this->data ? $this->data->toArray() : null,
             'message' => $this->message,
         ];
+        if ($this->error !== null) {
+            $array['error'] = $this->error;
+        }
+        return $array;
     }
 
     /**
@@ -420,16 +427,14 @@ class IpGeoResponse
     }
 
     /**
-     * Build one bulk result. The API sends bulk rows flat:
-     * {success, ip, geoLocation, ...} or {success: false, ip, message}.
+     * Accept the current flat rows and the legacy nested response envelope.
      */
     private static function fromBulkRow(array $row): self
     {
-        return new self([
-            'success' => $row['success'] ?? false,
-            'data'    => $row,
-            'message' => $row['message'] ?? null,
-        ]);
+        if (!array_key_exists('data', $row)) {
+            $row['data'] = ($row['success'] ?? false) ? $row : ['ip' => $row['ip'] ?? ''];
+        }
+        return new self($row);
     }
 }
 
