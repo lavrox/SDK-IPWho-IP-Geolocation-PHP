@@ -356,7 +356,7 @@ class GeoData
 
     public function toArray(): array
     {
-        return [
+        $array = [
             'ip'          => $this->ip,
             'geoLocation' => $this->geoLocation ? $this->geoLocation->toArray() : null,
             'timezone'    => $this->timezone ? $this->timezone->toArray() : null,
@@ -366,6 +366,15 @@ class GeoData
             'security'    => $this->security ? $this->security->toArray() : null,
             'userAgent'   => $this->userAgent ? $this->userAgent->toArray() : null,
         ];
+        if ($this->responseArray !== null) {
+            $array['responseArray'] = array_map(
+                static function (IpGeoResponse $row): array {
+                    return $row->toArray();
+                },
+                $this->responseArray
+            );
+        }
+        return $array;
     }
 }
 
@@ -377,21 +386,28 @@ class IpGeoResponse
     public $data;
     /** @var string|null */
     public $message;
+    /** @var string|null */
+    public $error;
 
     public function __construct(array $data = [])
     {
         $this->success = (bool) ($data['success'] ?? false);
         $this->data    = isset($data['data']) && is_array($data['data']) ? new GeoData($data['data']) : null;
         $this->message = $data['message'] ?? null;
+        $this->error   = $data['error'] ?? null;
     }
 
     public function toArray(): array
     {
-        return [
+        $array = [
             'success' => $this->success,
             'data'    => $this->data ? $this->data->toArray() : null,
             'message' => $this->message,
         ];
+        if ($this->error !== null) {
+            $array['error'] = $this->error;
+        }
+        return $array;
     }
 
     /**
@@ -402,12 +418,23 @@ class IpGeoResponse
         // Bulk response: normalise responseArray
         if (isset($data['data']['responseArray']) && is_array($data['data']['responseArray'])) {
             $wrapped = [];
-            foreach ($data['data']['responseArray'] as $item) {
-                $wrapped[] = self::fromArray($item);
+            foreach ($data['data']['responseArray'] as $row) {
+                $wrapped[] = self::fromBulkRow($row);
             }
             $data['data']['responseArray'] = $wrapped;
         }
         return new self($data);
+    }
+
+    /**
+     * Accept the current flat rows and the legacy nested response envelope.
+     */
+    private static function fromBulkRow(array $row): self
+    {
+        if (!array_key_exists('data', $row)) {
+            $row['data'] = ($row['success'] ?? false) ? $row : ['ip' => $row['ip'] ?? ''];
+        }
+        return new self($row);
     }
 }
 
