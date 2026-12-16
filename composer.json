@@ -1,6 +1,6 @@
 {
     "name": "ipwho/ipwho-ip-geolocation-api",
-    "description": "Official PHP SDK for the IPWho IP geolocation API (lookup, me, bulk).",
+    "description": "Official PHP SDK for the IPWho API: IP geolocation with ASN, timezone and currency data, plus bulk lookup.",
     "type": "library",
     "license": "MIT",
     "homepage": "https://www.ipwho.org",
